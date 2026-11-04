@@ -1,0 +1,3 @@
+# /etc/sudoers.d/ryzen-tiers -- install.sh substitutes the user name and validates with visudo -cf.
+# Only powerctl is granted; the root-owned helper validates its arguments.
+@USER@ ALL=(root) NOPASSWD: /usr/local/bin/powerctl

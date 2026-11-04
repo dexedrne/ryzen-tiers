@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# Root helper for the waybar power-profile widget + battery/travel saver.
+# Installed root-owned at /usr/local/bin/powerctl; your user gets passwordless sudo
+# for exactly this path (/etc/sudoers.d/ryzen-tiers).
+#
+# ── profile intent ────────────────────────────────────────────────────────────
+# The chosen profile is remembered in /run/platform-profile.intent (resets to
+# balanced on reboot). "enforce" re-asserts the intent — the 5-min
+# platform-profile-balanced.timer calls it, so a stray flip can never silently
+# park the box on performance, while a deliberate waybar pick sticks.
+# The usual silent flipper is a stray udev/TLP hook (PLATFORM_PROFILE_ON_AC=performance):
+# remove TLP or blank that key, powerctl is meant to be the only writer.
+#
+# ── saver ────────────────────────────────────────────
+# SAVER IS ACTIVE WHEN:  AC is offline  OR  travel mode is on.
+# Active  => platform_profile low-power, CPU boost off, backlight clamped to 40%.
+# Inactive=> balanced, boost on, backlight restored to its pre-saver level.
+#
+# Brightness is a ONE-SHOT drop at the transition, deliberately NOT a re-clamped
+# ceiling: raising it manually on battery must not be fought.
+# A lid-driven profile experiment was reverted for exactly that flapping.
+#
+# Travel mode (/run/power-travel.on) keeps the saver engaged even while plugged
+# in — for charging off a weak USB-C PD brick in the car, where balanced would
+# peg the brick at its ceiling continuously. It lives in /run on purpose: it
+# defaults back to OFF on reboot, so it can never silently strand the desk box
+# in low-power.
+set -euo pipefail
+export PATH=/usr/bin:/bin
+
+PP=/sys/firmware/acpi/platform_profile
+INTENT=/run/platform-profile.intent
+ACSTATE=/run/ac-online.last
+TRAVEL=/run/power-travel.on
+BSAVE=/run/brightness.pre-saver
+BOOST=/sys/devices/system/cpu/cpufreq/boost
+BOOSTINTENT=/run/cpu-boost.intent
+CAP_PCT=40
+
+# First backlight device. Globbed rather than hardcoded so
+# a GPU/driver change doesn't silently turn the brightness half into a no-op.
+BL=$(echo /sys/class/backlight/*/ | cut -d' ' -f1)
+
+valid() { [[ "${1:-}" == low-power || "${1:-}" == balanced || "${1:-}" == performance ]]; }
+
+intent() {
+  local i
+  i=$(cat "$INTENT" 2>/dev/null || true)
+  if valid "$i"; then echo "$i"; else echo balanced; fi
+}
+
+enforce() {
+  local want cur
+  want=$(intent)
+  cur=$(cat "$PP" 2>/dev/null || true)
+  [[ "$cur" == "$want" ]] || echo "$want" > "$PP" 2>/dev/null || true
+}
+
+ac_online() { [[ "$(cat /sys/class/power_supply/AC/online 2>/dev/null || echo 1)" == 1 ]]; }
+travel_on() { [[ -e "$TRAVEL" ]]; }
+
+# saver should be engaged when running on battery, or when travel mode is on
+saver_wanted() { travel_on || ! ac_online; }
+
+# ── CPU boost intent (waybar chip) ──
+# "auto" (the default, and the only state before this existed) means boost simply
+# follows the saver: off on battery/travel, on otherwise. A deliberate pick from
+# the waybar chip records "on"/"off" here and the saver stops touching boost until
+# it is released back to auto. Same /run rationale as travel mode: a manual hold
+# defaults back to auto on reboot, so it can never silently strand the box with
+# boost pinned off (or pinned on, cooking the battery) after a restart.
+boost_intent() {
+  local i
+  i=$(cat "$BOOSTINTENT" 2>/dev/null || true)
+  case "$i" in on|off) echo "$i" ;; *) echo auto ;; esac
+}
+
+write_boost() { # $1 = 0|1 — unconditional; absent on some CPUs, never fatal
+  [[ -w "$BOOST" ]] && echo "$1" > "$BOOST" 2>/dev/null || true
+}
+
+set_boost() { # $1 = 0|1 — the AUTOMATIC path; a manual hold wins over it
+  [[ "$(boost_intent)" == auto ]] || return 0
+  write_boost "$1"
+}
+
+# RTMIN+8 = power-profile chip (its tooltip also reports boost), RTMIN+12 = boost
+# chip. Both are signalled on every change so the two can never disagree on screen.
+refresh_waybar() {
+  pkill -RTMIN+8 waybar 2>/dev/null || true
+  pkill -RTMIN+12 waybar 2>/dev/null || true
+}
+
+brightness_clamp() {
+  [[ -n "$BL" && -w "$BL/brightness" ]] || return 0
+  local max cur cap
+  max=$(cat "$BL/max_brightness" 2>/dev/null || echo 0)
+  cur=$(cat "$BL/brightness" 2>/dev/null || echo 0)
+  [[ "$max" -gt 0 ]] || return 0
+  cap=$(( (max * CAP_PCT * 2 + 100) / 200 ))
+  # remember the pre-saver level once per saver episode, so replug restores it
+  [[ -e "$BSAVE" ]] || echo "$cur" > "$BSAVE"
+  # only ever lower — never brighten the screen on unplug
+  [[ "$cur" -gt "$cap" ]] && echo "$cap" > "$BL/brightness" 2>/dev/null || true
+  return 0
+}
+
+brightness_restore() {
+  [[ -n "$BL" && -w "$BL/brightness" ]] || return 0
+  local saved max
+  saved=$(cat "$BSAVE" 2>/dev/null || true)
+  rm -f "$BSAVE"
+  [[ "$saved" =~ ^[0-9]+$ ]] || return 0
+  max=$(cat "$BL/max_brightness" 2>/dev/null || echo 0)
+  [[ "$max" -gt 0 && "$saved" -le "$max" ]] || return 0
+  echo "$saved" > "$BL/brightness" 2>/dev/null || true
+  return 0
+}
+
+saver_on() {
+  echo low-power > "$INTENT"
+  enforce
+  set_boost 0
+  brightness_clamp
+  refresh_waybar
+}
+
+saver_off() {
+  echo balanced > "$INTENT"
+  enforce
+  set_boost 1
+  brightness_restore
+  refresh_waybar
+}
+
+case "${1:-}" in
+  set)
+    valid "${2:-}" || { echo "usage: powerctl set low-power|balanced|performance" >&2; exit 1; }
+    echo "$2" > "$INTENT"
+    echo "$2" > "$PP"
+    # keep boost coherent with a deliberate manual pick, so choosing performance
+    # on battery is a real escape hatch rather than a half-throttled profile
+    [[ "$2" == low-power ]] && set_boost 0 || set_boost 1
+    ;;
+
+  enforce)
+    # Boot-on-battery coverage: udev's ACTION=="change" skips coldplug, so a box
+    # booted on battery would never see an unplug edge. The first enforce after
+    # boot (no /run/ac-online.last yet) seeds the edge state and reconciles the
+    # saver once. Later ticks only re-assert the profile, so they never fight a
+    # deliberate pick.
+    if [[ ! -e "$ACSTATE" ]]; then
+      if ac_online; then echo online > "$ACSTATE"; else echo offline > "$ACSTATE"; fi
+      if saver_wanted; then saver_on; else saver_off; fi
+      exit 0
+    fi
+    enforce
+    ;;
+
+  ac-plug)
+    prev=$(cat "$ACSTATE" 2>/dev/null || true)
+    echo online > "$ACSTATE"
+    [[ "$prev" == online ]] && exit 0   # level not edge: replayed uevent, leave everything alone
+    if travel_on; then
+      # car / weak-PD case: stay in the saver even though power is present
+      saver_on
+      exit 0
+    fi
+    saver_off
+    for _ in $(seq 15); do
+      enforce || true   # transient sysfs write failure must not kill the window
+      sleep 2
+    done
+    ;;
+
+  ac-unplug)
+    prev=$(cat "$ACSTATE" 2>/dev/null || true)
+    echo offline > "$ACSTATE"
+    [[ "$prev" == offline ]] && exit 0  # level not edge
+    saver_on
+    ;;
+
+  travel)
+    case "${2:-}" in
+      on)  : > "$TRAVEL"; saver_on ;;
+      off)
+        rm -f "$TRAVEL"
+        if saver_wanted; then saver_on; else saver_off; fi
+        ;;
+      status) travel_on && echo on || echo off ;;
+      *) echo "usage: powerctl travel on|off|status" >&2; exit 1 ;;
+    esac
+    ;;
+
+  boost)
+    case "${2:-toggle}" in
+      on)  echo on  > "$BOOSTINTENT"; write_boost 1 ;;
+      off) echo off > "$BOOSTINTENT"; write_boost 0 ;;
+      toggle)
+        # Toggle off the OBSERVED state, not the intent, so the first click from
+        # "auto" always does the visibly opposite thing to what the chip shows.
+        if [[ "$(cat "$BOOST" 2>/dev/null || echo 1)" == 1 ]]; then
+          echo off > "$BOOSTINTENT"; write_boost 0
+        else
+          echo on > "$BOOSTINTENT"; write_boost 1
+        fi
+        ;;
+      auto)
+        # Release the hold and immediately reconcile with what the saver wants
+        # right now, so letting go never leaves a stale value on the chip.
+        rm -f "$BOOSTINTENT"
+        if saver_wanted; then write_boost 0; else write_boost 1; fi
+        ;;
+      status) echo "$(boost_intent) $(cat "$BOOST" 2>/dev/null || echo '?')" ;;
+      *) echo "usage: powerctl boost on|off|toggle|auto|status" >&2; exit 1 ;;
+    esac
+    refresh_waybar
+    ;;
+
+  *)
+    echo "usage: powerctl set <profile> | enforce | ac-plug | ac-unplug | travel on|off|status | boost on|off|toggle|auto|status" >&2
+    exit 1
+    ;;
+esac

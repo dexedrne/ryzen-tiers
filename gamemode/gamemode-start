@@ -1,0 +1,15 @@
+#!/bin/sh
+# Feral gamemode "start" hook (~/.config/gamemode.ini). Runs when a game started with
+# `gamemoderun %command%` opens. Remembers the current power settings, then: performance
+# power profile + CPU boost, and turns off Hyprland's blur/shadows/animations.
+# gamemode-end puts everything back.
+S="$HOME/.local/state/gamemode"; mkdir -p "$S"
+cat /sys/firmware/acpi/platform_profile > "$S/profile" 2>/dev/null
+cat /run/cpu-boost.intent > "$S/boost" 2>/dev/null || echo auto > "$S/boost"
+sudo -n /usr/local/bin/powerctl set performance >/dev/null 2>&1
+sudo -n /usr/local/bin/powerctl boost on >/dev/null 2>&1
+# Hyprland >= 0.57 uses a Lua config (hyprctl eval); older versions use hyprlang (hyprctl keyword).
+hyprctl eval 'hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false } } })' >/dev/null 2>&1 \
+  || hyprctl --batch 'keyword animations:enabled 0 ; keyword decoration:blur:enabled 0 ; keyword decoration:shadow:enabled 0' >/dev/null 2>&1
+notify-send -u low -a gamemode "Game mode on" "performance power, boost on, effects off" 2>/dev/null
+exit 0

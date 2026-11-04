@@ -1,0 +1,6 @@
+*.bak*
+*.env
+*.pem
+*.key
+__pycache__/
+*.log

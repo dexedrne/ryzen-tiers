@@ -1,0 +1,13 @@
+#!/bin/sh
+# Manual game mode for games not started through Steam (your browser games, emulators):
+# Super+Shift+G. First press asks Feral gamemode to switch on (runs gamemode-start:
+# performance power + boost, full GPU clocks, CPU governor performance, effects off);
+# second press switches it off again (gamemode-end restores everything).
+PIDF="${XDG_RUNTIME_DIR:-/tmp}/gamemode-manual.pid"
+if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; then
+    kill -INT "$(cat "$PIDF")"; rm -f "$PIDF"
+else
+    command -v gamemoded >/dev/null 2>&1 || { notify-send -u critical "Game mode" "gamemode is not installed yet"; exit 1; }
+    gamemoded -r >/dev/null 2>&1 &
+    echo $! > "$PIDF"
+fi

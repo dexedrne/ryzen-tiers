@@ -1,0 +1,27 @@
+; Feral gamemode config: merge into ~/.config/gamemode.ini
+; Active only while a game started with   gamemoderun %command%   (Steam: Launch options) or the
+; manual toggle (gamemode-toggle) is running. Nothing here runs in the background otherwise.
+[general]
+; With amd-pstate in *active* (EPP) mode the kernel rejects EPP writes (EBUSY) while the
+; governor is "performance", so under that governor tier-apply cannot lower EPP when the machine
+; gets hot in a game. Keeping "powersave" leaves the thermal tier in charge; the
+; performance/cool tier already gives the highest clock ceiling and EPP "performance".
+; (Derived from reading the kernel source; set it back to "performance" if you prefer.)
+desiredgov=powersave
+defaultgov=powersave
+renice=10
+inhibit_screensaver=1
+
+[gpu]
+; Keep the iGPU at full clocks while gaming (no clock ramp-up stutter). Nothing else caps GPU
+; heat, so use "auto" if the laptop gets too warm in light games.
+apply_gpu_optimisations=accept-responsibility
+gpu_device=1
+amd_performance_level=high
+
+[custom]
+; hooks: switch to the performance profile + boost and turn Hyprland effects off, then restore.
+; gamemode does not expand $HOME: write the absolute path of your home directory here.
+start=$HOME/.local/bin/gamemode-start
+end=$HOME/.local/bin/gamemode-end
+script_timeout=10

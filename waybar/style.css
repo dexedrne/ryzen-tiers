@@ -1,0 +1,12 @@
+/* Example colours for the power chips (Catppuccin-ish). Append to your waybar style.css. */
+#custom-powerprofile.performance { color: #f38ba8; }
+#custom-powerprofile.balanced    { color: #a6e3a1; }
+#custom-powerprofile.low-power   { color: #89b4fa; }
+#custom-powerprofile.travel      { color: #f9e2af; }
+#custom-powerprofile.battery     { border-bottom: 2px solid #f9e2af; }
+#custom-powerprofile.guarded     { color: #fab387; }
+#custom-powerprofile.emergency   { color: #f38ba8; background: rgba(243, 139, 168, 0.18); }
+
+#custom-cpuboost.on     { color: #a6e3a1; }
+#custom-cpuboost.off    { color: #6c7086; }
+#custom-cpuboost.manual { border-bottom: 2px solid #cba6f7; }

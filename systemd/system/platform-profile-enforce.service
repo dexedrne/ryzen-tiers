@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-assert the chosen ACPI platform_profile (intent-aware; undoes a silent firmware flip)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/powerctl enforce
+
+[Install]
+WantedBy=multi-user.target

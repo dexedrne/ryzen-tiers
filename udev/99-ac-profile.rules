@@ -1,0 +1,8 @@
+# Charger plug-in => balanced. ac-plug acts only
+# on a real offline->online edge (state in /run/ac-online.last), so replayed
+# uevents (udevadm trigger, PD renegotiation, resume-on-AC) never clobber a
+# deliberately chosen profile. ACTION=="change" skips boot coldplug "add"s.
+# systemd-run detaches the ~30s re-assert loop from udev's worker so it isn't
+# killed when event handling finishes; unique transient unit names per event.
+ACTION=="change", SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ENV{POWER_SUPPLY_ONLINE}=="1", RUN+="/usr/bin/systemd-run --no-block --collect /usr/local/bin/powerctl ac-plug"
+ACTION=="change", SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", ENV{POWER_SUPPLY_ONLINE}=="0", RUN+="/usr/bin/systemd-run --no-block --collect /usr/local/bin/powerctl ac-unplug"

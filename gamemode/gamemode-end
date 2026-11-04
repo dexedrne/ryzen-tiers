@@ -1,0 +1,10 @@
+#!/bin/sh
+# Feral gamemode "end" hook: restore what gamemode-start changed.
+S="$HOME/.local/state/gamemode"
+p=$(cat "$S/profile" 2>/dev/null); [ -n "$p" ] || p=balanced
+b=$(cat "$S/boost" 2>/dev/null); case "$b" in on|off|auto) ;; *) b=auto ;; esac
+sudo -n /usr/local/bin/powerctl set "$p" >/dev/null 2>&1
+sudo -n /usr/local/bin/powerctl boost "$b" >/dev/null 2>&1
+hyprctl reload >/dev/null 2>&1   # brings blur/shadows/animations back
+notify-send -u low -a gamemode "Game mode off" "back to $p, boost $b" 2>/dev/null
+exit 0

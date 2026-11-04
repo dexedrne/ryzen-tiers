@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-apply the CPU tier when the thermal guard changes cool/warm/hot
+
+[Path]
+PathModified=@TIER_FILE@
+Unit=tier-apply.service
+
+[Install]
+WantedBy=multi-user.target

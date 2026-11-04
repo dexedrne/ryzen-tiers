@@ -1,0 +1,10 @@
+[Unit]
+Description=Thermal guard (boost off at 92 C, low-power at 96 C, pause heavy jobs at 99 C) + tier publisher
+
+[Service]
+ExecStart=%h/.local/bin/thermal-guard
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

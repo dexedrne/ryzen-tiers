@@ -1,0 +1,96 @@
+#!/bin/sh
+# thermal-guard -- user-level watchdog. Reads Tctl (k10temp) every 10 s and reacts in seconds,
+# not minutes. Written after a laptop hard-powered off on the firmware's critical trip
+# ("acpitz: critical temperature reached" -> HARDWARE PROTECTION shutdown).
+#
+#   T1  Tctl >= 92 C for 60 s  -> CPU boost off                        (biggest heat cut, any load)
+#   T2  Tctl >= 96 C for 30 s  -> low-power platform profile too
+#   T3  Tctl >= 99 C           -> also PAUSE (SIGSTOP) heavy background work only: ffmpeg, blender,
+#                                 esbuild/vite/tsc builds, headless Chromium. Never the desktop,
+#                                 games, browsers or terminals.
+#   back: T3 resumes (SIGCONT) under 90 C; T2 returns to the previous profile after 3 min under 85 C;
+#         boost is released to "auto" after 5 min under 82 C.
+#
+# It also publishes a THERMAL TIER for tier-apply (via its path unit):
+#   cool  after 60 s under 68 C     hot  after 20 s at or over 86 C     warm otherwise
+#   (leaving cool needs 72 C, leaving hot needs < 80 C, so it does not flap)
+# The tier file is written only when the tier changes.
+#
+# Privileged actions go through one passwordless helper: powerctl (sudoers.d/ryzen-tiers).
+#
+# THE TIMER FIX. An earlier version tracked "how long has it been hot" like this:
+#     [ "$t" -ge 92 ] && { [ $hot1 -eq 0 ] && hot1=$now; } || hot1=0
+# Once hot1 is set, the inner test is false, the whole && list returns false, and `|| hot1=0`
+# RESETS the timer on every pass. The 60 s / 30 s holds could never be reached, so T1 and T2
+# never fired. Every timer below uses an explicit if/else instead.
+#
+# Everything is overridable from the environment, which is how tests/guard-test.sh drives it.
+STATE=${GUARD_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ryzen-tiers}
+LOG="$STATE/guard.log"; NOW="$STATE/guard.now"
+P=${GUARD_POWERCTL:-/usr/local/bin/powerctl}
+TIER=${GUARD_TIER_FILE:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cpu-tier}
+HWMON_GLOB=${GUARD_HWMON_GLOB:-/sys/class/hwmon/hwmon*}
+INTERVAL=${GUARD_INTERVAL:-10}
+INTENT=${GUARD_INTENT_FILE:-/run/platform-profile.intent}
+AC=${GUARD_AC_FILE:-/sys/class/power_supply/AC/online}
+TRAVEL=${GUARD_TRAVEL_FILE:-/run/power-travel.on}
+# hold times in seconds
+H1=${GUARD_T1_HOLD:-60}; H2=${GUARD_T2_HOLD:-30}; C2=${GUARD_BACK2_HOLD:-180}; C1=${GUARD_BACK1_HOLD:-300}
+HCOOL=${GUARD_TIER_COOL_HOLD:-60}; HHOT=${GUARD_TIER_HOT_HOLD:-20}
+EXTRA_HEAVY=${GUARD_HEAVY_EXTRA:-}     # extra process names to pause at T3, space separated
+mkdir -p "$STATE"
+
+tctl() { for h in $HWMON_GLOB; do [ "$(cat "$h/name" 2>/dev/null)" = k10temp ] && { echo $(( $(cat "$h/temp1_input") / 1000 )); return; }; done; }
+say() { echo "$(date '+%F %T') $*" >> "$LOG"; notify-send -u critical "Thermal guard" "$*" 2>/dev/null; }
+ctl() { sudo -n "$P" "$@" >/dev/null 2>&1; }
+heavy_pids() {   # heavy background work only; never interactive apps
+  ps -eo pid=,comm=,args= | awk -v extra="$EXTRA_HEAVY" '
+    BEGIN { n = split(extra, x, " ") }
+    $2=="ffmpeg" || $2=="blender" || $2=="esbuild" {print $1; next}
+    $2 ~ /^(chromium|chrome)$/ && $0 ~ /--headless/ {print $1; next}
+    $2 ~ /^node/ && $0 ~ /(vite build|vite\/bin|tsc( |$)|--noEmit|esbuild)/ {print $1; next}
+    { for (i = 1; i <= n; i++) if ($2 == x[i]) { print $1; next } }'
+}
+saver_wanted() { [ "$(cat "$AC" 2>/dev/null || echo 1)" = 0 ] || [ -e "$TRAVEL" ]; }
+low_power() {    # remember the chosen profile once, then drop to low-power
+  [ $t2 -eq 0 ] && prev=$(cat "$INTENT" 2>/dev/null)
+  ctl set low-power
+}
+
+hot1=0; hot2=0; cool2=0; cool1=0; t1=0; t2=0; t3=0; paused=""; prev=""
+tier=$(cat "$TIER" 2>/dev/null || echo warm); since_cool=0; since_hot=0
+say "started (boost $(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null), profile $(cat /sys/firmware/acpi/platform_profile 2>/dev/null))"
+while :; do
+  t=$(tctl); now=$(date +%s)
+  if [ -n "$t" ]; then
+    if [ "$t" -ge 92 ]; then [ $hot1 -eq 0 ] && hot1=$now; else hot1=0; fi
+    if [ "$t" -ge 96 ]; then [ $hot2 -eq 0 ] && hot2=$now; else hot2=0; fi
+    if [ "$t" -lt 85 ]; then [ $cool2 -eq 0 ] && cool2=$now; else cool2=0; fi
+    if [ "$t" -lt 82 ]; then [ $cool1 -eq 0 ] && cool1=$now; else cool1=0; fi
+
+    if [ $t1 -eq 0 ] && [ $hot1 -ne 0 ] && [ $((now-hot1)) -ge "$H1" ]; then ctl boost off; t1=1; say "${t}C for ${H1} s: CPU boost off"; fi
+    if [ $t2 -eq 0 ] && [ $hot2 -ne 0 ] && [ $((now-hot2)) -ge "$H2" ]; then ctl boost off; low_power; t1=1; t2=1; say "${t}C for ${H2} s: low-power + boost off"; fi
+    if [ $t3 -eq 0 ] && [ "$t" -ge 99 ]; then
+      paused=$(heavy_pids | tr '\n' ' '); [ -n "$paused" ] && kill -STOP $paused 2>/dev/null
+      ctl boost off; low_power; t1=1; t2=1; t3=1; say "${t}C: emergency, paused heavy work ($paused)"
+    fi
+    if [ $t3 -eq 1 ] && [ "$t" -lt 90 ]; then [ -n "$paused" ] && kill -CONT $paused 2>/dev/null; say "${t}C: resumed paused work"; paused=""; t3=0; fi
+    if [ $t2 -eq 1 ] && [ $t3 -eq 0 ] && [ $cool2 -ne 0 ] && [ $((now-cool2)) -ge "$C2" ]; then
+      r=${prev:-balanced}; saver_wanted && r=low-power      # never end the battery saver by accident
+      ctl set "$r"; t2=0; say "${t}C, under 85 for a while: back to $r"
+    fi
+    # release the HOLD, do not pin boost on: "auto" lets the battery saver decide again
+    if [ $t1 -eq 1 ] && [ $t2 -eq 0 ] && [ $cool1 -ne 0 ] && [ $((now-cool1)) -ge "$C1" ]; then ctl boost auto; t1=0; say "${t}C, under 82 for a while: boost released to auto"; fi
+
+    if [ "$t" -lt 68 ]; then [ $since_cool -eq 0 ] && since_cool=$now; else since_cool=0; fi
+    if [ "$t" -ge 86 ]; then [ $since_hot -eq 0 ] && since_hot=$now; else since_hot=0; fi
+    want=warm
+    [ $since_cool -ne 0 ] && [ $((now-since_cool)) -ge "$HCOOL" ] && want=cool
+    [ $since_hot -ne 0 ] && [ $((now-since_hot)) -ge "$HHOT" ] && want=hot
+    [ "$tier" = cool ] && [ "$want" = warm ] && [ "$t" -lt 72 ] && want=cool
+    [ "$tier" = hot ] && [ "$want" = warm ] && [ "$t" -ge 80 ] && want=hot
+    if [ "$want" != "$tier" ]; then printf '%s' "$want" > "$TIER.tmp" && mv -f "$TIER.tmp" "$TIER"; tier=$want; fi
+    echo "$now ${t}C t1=$t1 t2=$t2 t3=$t3 tier=$tier" > "$NOW"
+  fi
+  sleep "$INTERVAL"
+done

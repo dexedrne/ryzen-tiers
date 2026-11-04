@@ -1,0 +1,12 @@
+[Unit]
+Description=Cap battery charge for longevity (start 77 %, stop 82 %)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Edit BAT0 and the thresholds for your machine; not every laptop exposes these files.
+ExecStart=/bin/sh -c 'echo 77 > /sys/class/power_supply/BAT0/charge_control_start_threshold 2>/dev/null; echo 82 > /sys/class/power_supply/BAT0/charge_control_end_threshold'
+
+[Install]
+WantedBy=multi-user.target

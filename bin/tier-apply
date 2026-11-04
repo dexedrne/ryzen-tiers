@@ -1,0 +1,71 @@
+#!/bin/bash
+# tier-apply [low-power|balanced|performance]
+#
+# Root helper (installed to /usr/local/bin). Sets the CPU CLOCK CEILING
+# (cpufreq scaling_max_freq) and the ENERGY PREFERENCE (EPP) from two inputs:
+#
+#   1. the power profile  (low-power | balanced | performance), from powerctl's
+#      intent file or the ACPI platform_profile
+#   2. the thermal tier   (cool | warm | hot), reported by thermal-guard
+#
+# More speed while there is thermal headroom, pulled back as the machine warms.
+#
+# It touches ONLY standard cpufreq sysfs files. It never writes the SMU (no
+# ryzenadj, no ryzen_smu, no /dev/mem): raw SMU writes froze the machine, see
+# docs/why-no-smu.md.
+#
+# Default table (kHz / EPP), tuned for a recent Ryzen mobile laptop (5.1 GHz max). Override any cell in
+# /etc/ryzen-tiers.conf, e.g.   T_balanced_cool="4400000 balance_performance"
+# Every ceiling is clamped to the CPU's own cpuinfo_max_freq, so a default that
+# is too high for your chip is harmless.
+#
+#                 cool (<68 C)                  warm (default)                 hot (>=86 C)
+#   low-power     3.2 GHz, power                3.2 GHz, power                 3.0 GHz, power
+#   balanced      4.6 GHz, balance_performance  4.2 GHz, balance_power         3.6 GHz, power
+#   performance   4.8 GHz, performance          4.4 GHz, balance_performance   3.8 GHz, balance_power
+set -u
+
+CONF=/etc/ryzen-tiers.conf
+CPU_GLOB='/sys/devices/system/cpu/cpu[0-9]*/cpufreq'
+INTENT=/run/platform-profile.intent
+PLATFORM=/sys/firmware/acpi/platform_profile
+TIER_FILE=""
+
+T_low_power_cool="3200000 power";   T_low_power_warm="3200000 power";            T_low_power_hot="3000000 power"
+T_balanced_cool="4600000 balance_performance"; T_balanced_warm="4200000 balance_power"; T_balanced_hot="3600000 power"
+T_performance_cool="4800000 performance";      T_performance_warm="4400000 balance_performance"; T_performance_hot="3800000 balance_power"
+
+# shellcheck disable=SC1090
+[[ -r "$CONF" ]] && . "$CONF"
+
+# Test hook: only honoured for non-root callers, so a sudo/systemd run can never be redirected.
+if [[ "${RT_TEST:-}" == 1 && "$(id -u)" != 0 ]]; then
+  CPU_GLOB=${RT_CPU_GLOB:-$CPU_GLOB}; INTENT=${RT_INTENT:-$INTENT}; PLATFORM=${RT_PLATFORM:-$PLATFORM}; TIER_FILE=${RT_TIER_FILE:-$TIER_FILE}
+fi
+
+# the config file may set TIER_FILE (install.sh writes /run/user/<uid>/cpu-tier there)
+want="${1:-}"
+[[ "$want" == apply ]] && want="${2:-}"      # accept the old "apply <profile>" form
+if [[ -z "$want" ]]; then
+  want=$(cat "$INTENT" 2>/dev/null || true)
+  [[ "$want" == low-power || "$want" == balanced || "$want" == performance ]] || want=$(cat "$PLATFORM" 2>/dev/null || echo balanced)
+fi
+[[ "$want" == low-power || "$want" == balanced || "$want" == performance ]] || want=balanced
+
+tier=$(head -c 8 "$TIER_FILE" 2>/dev/null | tr -dc a-z)
+[[ "$tier" == cool || "$tier" == hot ]] || tier=warm
+
+cell="T_${want//-/_}_${tier}"
+read -r khz epp <<< "${!cell:-}"
+[[ "$khz" =~ ^[0-9]+$ && -n "$epp" ]] || { echo "tier-apply: bad table entry $cell" >&2; exit 1; }
+
+n=0; e=0; first=1
+for c in $CPU_GLOB; do
+  max=$(cat "$c/cpuinfo_max_freq" 2>/dev/null || echo "$khz")
+  v=$khz; [[ "$v" -gt "$max" ]] && v=$max
+  [[ $first -eq 1 ]] && { applied=$v; first=0; }
+  echo "$v" > "$c/scaling_max_freq" 2>/dev/null && n=$((n+1))
+  echo "$epp" > "$c/energy_performance_preference" 2>/dev/null && e=$((e+1))
+done
+echo "tier-apply: $want/$tier -> clock ceiling $(( ${applied:-$khz} / 1000 )) MHz on $n cpus, EPP $epp on $e (no SMU writes)"
+[[ "$n" -gt 0 ]]
