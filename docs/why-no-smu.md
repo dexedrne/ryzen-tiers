@@ -6,7 +6,7 @@ PPT and a temperature limit (`--tctl-temp`) in watts and degrees.
 
 On the machine this was built on (an AMD mobile laptop) those writes **froze the whole system, twice
 in 24 hours**, with no log line afterwards. The SMU mailbox is an undocumented firmware interface; the embedded
-controller, amd-pmf and the platform firmware all talk to it too, and an unsynchronised write from userspace can
+controller, amd-pmf and the platform firmware all talk to it too, and an unsynchronized write from userspace can
 race them. The failure mode (a hard freeze) is bad enough that the rule became absolute:
 
 > **Nothing in this project writes the SMU.** No `ryzenadj`, no `ryzen_smu`, no Curve Optimizer, no `/dev/mem`.

@@ -27,7 +27,7 @@ The `signal` numbers are what the scripts and `powerctl` poke after a change (`S
 `+12` = boost chip); keep them in sync if you change them.
 
 CSS classes: power chip `low-power`, `balanced`, `performance`, `travel`, `battery`, plus `guarded` /
-`emergency` while the thermal guard has stepped in; boost chip `on`, `off`, `manual`. Example colours are in [`waybar/style.css`](../waybar/style.css).
+`emergency` while the thermal guard has stepped in; boost chip `on`, `off`, `manual`. Example colors are in [`waybar/style.css`](../waybar/style.css).
 
 A waybar gotcha worth knowing: `"class"` must be a JSON string or array. A space-separated string is one literal
 class name and matches no rule, so the scripts emit arrays when they need several.
